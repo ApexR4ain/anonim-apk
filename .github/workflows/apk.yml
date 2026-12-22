@@ -6,15 +6,19 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Buildozer ile APK uret
-        uses: ArtemSBulgakov/buildozer-action@v1
+      - uses: actions/setup-java@v4
         with:
-          command: buildozer android debug
-          buildozer_version: stable
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.5
+      - name: Debug APK uret
+        run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: anonim-sohbet-apk
-          path: bin/*.apk
+          path: app/build/outputs/apk/debug/*.apk
