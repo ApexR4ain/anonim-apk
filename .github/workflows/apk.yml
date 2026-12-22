@@ -21,12 +21,14 @@ jobs:
       - name: Android SDK ve build-tools hazirla
         run: |
           SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$SDK_DIR"
+          mkdir -p "$SDK_DIR/tools/bin"
           SDKMGR="$(command -v sdkmanager || find /usr/local/lib/android/sdk -name sdkmanager | head -n 1)"
+          ln -sf "$SDKMGR" "$SDK_DIR/tools/bin/sdkmanager"
           yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses > /dev/null || true
           "$SDKMGR" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-33" "build-tools;34.0.0"
       - name: Debug APK uret
-        run: yes | buildozer -v android debug
+        run: ln -sf "$SDKMGR" "$SDK_DIR/tools/bin/sdkmanager"
+          yes | buildozer -v android debug
       - uses: actions/upload-artifact@v4
         with:
           name: anonim-sohbet-apk
