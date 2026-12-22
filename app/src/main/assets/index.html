@@ -6,42 +6,63 @@
 <title>Anonim Sohbet</title>
 <style>
   body { margin:0; font-family:sans-serif; background:#111827; color:#f9fafb; display:flex; flex-direction:column; height:100vh; }
-  header { padding:10px; background:#1f2937; display:flex; gap:8px; }
+  header, footer { padding:10px; background:#1f2937; display:flex; gap:8px; align-items:center; }
+  #torBar { padding:6px 10px; font-size:12px; background:#064e3b; color:#a7f3d0; text-align:center; }
+  #torBar.off { background:#7f1d1d; color:#fecaca; }
   input, button { padding:10px; border-radius:8px; border:none; font-size:15px; }
-  #rumuz { width:100%; background:#374151; color:#fff; }
+  input { background:#374151; color:#fff; min-width:0; }
+  #rumuz, #txt { flex:1; }
   #msgs { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
   .m { background:#1f2937; padding:9px 12px; border-radius:8px; word-break:break-word; }
-  footer { padding:10px; background:#1f2937; display:flex; gap:8px; }
-  #txt { flex:1; background:#374151; color:#fff; }
-  button { background:#10b981; color:#052e16; font-weight:bold; }
+  .btn-ok { background:#10b981; color:#052e16; font-weight:bold; }
+  .btn-muted { background:#4b5563; color:#fff; }
+  .overlay { position:fixed; inset:0; background:#111827; display:flex; flex-direction:column; justify-content:center; gap:12px; padding:24px; z-index:10; }
+  .err { color:#f87171; font-size:14px; min-height:18px; }
+  .hidden { display:none !important; }
 </style>
 </head>
 <body>
-<header><input id="rumuz" placeholder="Rumuz (bos kalirsa anonim)"></header>
+<div id="gate" class="overlay">
+  <h3 style="margin:0;">Oturum Anahtari (E2EE + Tor)</h3>
+  <p style="margin:0;color:#9ca3af;font-size:14px;">Mesajlar cihazda Fernet ile sifrelenir. Tum trafik yalnizca Tor (127.0.0.1:9050) uzerinden cikar.</p>
+  <input id="keyInput" type="password" placeholder="Fernet anahtarini yapistir">
+  <button id="unlockBtn" class="btn-ok">Sohbeti Ac</button>
+  <div id="gateErr" class="err"></div>
+</div>
+<div id="torBar" class="off">Tor baglantisi kontrol ediliyor (127.0.0.1:9050)...</div>
+<header>
+  <input id="rumuz" placeholder="Rumuz (bos kalirsa anonim)">
+  <button id="lockBtn" class="btn-muted">Kilitle</button>
+</header>
 <div id="msgs"><div class="m">Yukleniyor...</div></div>
 <footer>
   <input id="txt" placeholder="Mesaj yaz...">
-  <button id="send">Gonder</button>
+  <button id="send" class="btn-ok">Gonder</button>
 </footer>
 <script src="config.js"></script>
 <script>
+let sessionKeys = null;
+let pollTimer = null;
+let busy = false;
+
 const b64uToBytes = s => {
-  s = s.replace(/-/g, '+').replace(/_/g, '/');
+  s = s.trim().replace(/-/g, '+').replace(/_/g, '/');
   while (s.length % 4) s += '=';
   return Uint8Array.from(atob(s), c => c.charCodeAt(0));
 };
 const bytesToB64u = b => btoa(String.fromCharCode(...new Uint8Array(b)))
   .replace(/\+/g, '-').replace(/\//g, '_');
 
-async function getKeys() {
-  const raw = b64uToBytes(window.APP_CONFIG.key);
+async function importFernetKey(keyStr) {
+  const raw = b64uToBytes(keyStr);
+  if (raw.length !== 32) throw new Error('length');
   const signKey = await crypto.subtle.importKey('raw', raw.slice(0, 16), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
   const encKey = await crypto.subtle.importKey('raw', raw.slice(16, 32), { name: 'AES-CBC' }, false, ['encrypt', 'decrypt']);
   return { signKey, encKey };
 }
 
 async function fernetEncrypt(text) {
-  const { signKey, encKey } = await getKeys();
+  const { signKey, encKey } = sessionKeys;
   const iv = crypto.getRandomValues(new Uint8Array(16));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, encKey, new TextEncoder().encode(text)));
   const ts = BigInt(Math.floor(Date.now() / 1000));
@@ -58,7 +79,7 @@ async function fernetEncrypt(text) {
 }
 
 async function fernetDecrypt(tok) {
-  const { signKey, encKey } = await getKeys();
+  const { signKey, encKey } = sessionKeys;
   const raw = b64uToBytes(tok);
   const body = raw.slice(0, raw.length - 32);
   const mac = raw.slice(raw.length - 32);
@@ -70,10 +91,28 @@ async function fernetDecrypt(tok) {
   return new TextDecoder().decode(pt);
 }
 
+function setTorStatus(ok) {
+  const bar = document.getElementById('torBar');
+  if (ok) {
+    bar.classList.remove('off');
+    bar.textContent = 'Tor aktif (127.0.0.1:9050) - Uctan uca sifreli';
+  } else {
+    bar.classList.add('off');
+    bar.textContent = 'Tor kapali - Orbot veya Termux Tor baslat';
+  }
+}
+
 async function yenile() {
+  if (!sessionKeys || busy) return;
+  busy = true;
   try {
-    const r = await fetch(window.APP_CONFIG.url);
-    const data = await r.json();
+    const raw = TorNet.get(window.APP_CONFIG.url);
+    if (raw === '__TOR_ERR__') {
+      setTorStatus(false);
+      return;
+    }
+    setTorStatus(true);
+    const data = raw ? JSON.parse(raw) : null;
     const box = document.getElementById('msgs');
     box.innerHTML = '';
     if (!data || typeof data !== 'object') {
@@ -91,29 +130,59 @@ async function yenile() {
         box.appendChild(d);
       } catch (_) {}
     }
+    if (!box.children.length) {
+      box.innerHTML = '<div class="m">Bu anahtarla cozulen mesaj yok.</div>';
+    }
     box.scrollTop = box.scrollHeight;
-  } catch (_) {}
+  } catch (_) {
+  } finally {
+    busy = false;
+  }
 }
 
 async function gonder() {
+  if (!sessionKeys) return;
   const inp = document.getElementById('txt');
   const t = inp.value.trim();
   if (!t) return;
   const ad = document.getElementById('rumuz').value.trim() || 'anonim';
-  inp.value = '';
   const veri = await fernetEncrypt(ad + ': ' + t);
-  await fetch(window.APP_CONFIG.url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ veri })
-  });
-  yenile();
+  const ok = TorNet.post(window.APP_CONFIG.url, JSON.stringify({ veri }));
+  setTorStatus(ok);
+  if (ok) {
+    inp.value = '';
+    yenile();
+  }
 }
 
+function oturumuKilitle() {
+  sessionKeys = null;
+   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  document.getElementById('msgs').innerHTML = '';
+  document.getElementById('gate').classList.remove('hidden');
+}
+
+async function kilidiAc() {
+  const err = document.getElementById('gateErr');
+  const inp = document.getElementById('keyInput');
+  err.textContent = '';
+  try {
+    sessionKeys = await importFernetKey(inp.value);
+    inp.value = '';
+    document.getElementById('gate').classList.add('hidden');
+    yenile();
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(yenile, 4000);
+  } catch (_) {
+    err.textContent = 'Gecersiz Fernet anahtari (32 bayt base64 olmali).';
+  }
+}
+
+document.getElementById('unlockBtn').onclick = kilidiAc;
+document.getElementById('keyInput').addEventListener('keydown', e => { if (e.key === 'Enter') kilidiAc(); });
 document.getElementById('send').onclick = gonder;
 document.getElementById('txt').addEventListener('keydown', e => { if (e.key === 'Enter') gonder(); });
-yenile();
-setInterval(yenile, 3000);
+document.getElementById('lockBtn').onclick = oturumuKilitle;
 </script>
 </body>
 </html>
