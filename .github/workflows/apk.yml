@@ -9,26 +9,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Buildozer ile APK uret
+        uses: ArtemSBulgakov/buildozer-action@v1
         with:
-          python-version: "3.10"
-      - name: Bagimliliklar
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y zip unzip openjdk-17-jdk autoconf automake libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev patch
-          pip install --upgrade "pip<25" "setuptools<70" wheel
-          pip install buildozer "cython<3.1"
-      - name: Android SDK ve build-tools hazirla
-        run: |
-          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$SDK_DIR/tools/bin"
-          SDKMGR="$(command -v sdkmanager || find /usr/local/lib/android/sdk -name sdkmanager | head -n 1)"
-          ln -sf "$SDKMGR" "$SDK_DIR/tools/bin/sdkmanager"
-          yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses > /dev/null || true
-          "$SDKMGR" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-33" "build-tools;34.0.0"
-      - name: Debug APK uret
-        run: ln -sf "$SDKMGR" "$SDK_DIR/tools/bin/sdkmanager"
-          yes | buildozer -v android debug
+          command: buildozer android debug
+          buildozer_version: stable
       - uses: actions/upload-artifact@v4
         with:
           name: anonim-sohbet-apk
